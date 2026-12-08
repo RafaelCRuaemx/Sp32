@@ -9,6 +9,7 @@ import { appConfig, getActiveTheme, getAppBackgroundColor, isSidebarLayout, isBo
 import { ExclamationTriangleIcon } from '@heroicons/react/24/outline';
 import './App.css';
 import LoginView from './views/LoginView';
+import SimuladorView from './views/SimuladorView';
 import { authService } from './services/authService';
 
 /**
@@ -192,6 +193,16 @@ function App() {
   const isSidebar = isSidebarLayout();
   const isBottom = isBottomNavLayout();
   const isRightSidebar = isSidebar && appConfig.layout?.sidebar?.position === 'right';
+
+  // Ruta privada independiente para el Simulador de Torniquete (/simulador o #/simulador)
+  const isSimuladorRoute =
+    window.location.pathname.toLowerCase().includes('simulador') ||
+    window.location.hash.toLowerCase().includes('simulador') ||
+    window.location.search.toLowerCase().includes('simulador');
+
+  if (isSimuladorRoute) {
+    return <SimuladorView />;
+  }
 
   if (isVerifying && appConfig.security?.auth?.requireLogin) {
     return (

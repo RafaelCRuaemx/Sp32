@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { appConfig, getCardRadiusClass, getCardShadowClass } from '../config/appConfig';
+import React, { useState, useEffect, useRef } from 'react';
+import { appConfig, getCardRadiusClass, getCardShadowClass, playFeedbackSound } from '../config/appConfig';
 import AttendanceChart from '../components/AttendanceChart';
 import { DashboardService, BitacoraService } from '../services/api';
 import {ArrowUpIcon, ExclamationTriangleIcon} from '@heroicons/react/24/outline';
@@ -10,46 +10,85 @@ import {ArrowUpIcon, ExclamationTriangleIcon} from '@heroicons/react/24/outline'
  * Los datos se obtienen de api.js, de DashboardService y BitacoraService.
  */
 
-export default function DashboardView() {
+export default function DashboardView({ showToast }) {
   const [kpis, setKpis] = useState(null);
   const [hourlyFlow, setHourlyFlow] = useState([]);
   const [recentScans, setRecentScans] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [apiError, setApiError] = useState(null);
+  const [chartType, setChartType] = useState('gradient-bars');
+  const ultimoIdRef = useRef(null);
 
   useEffect(() => {
     setIsLoading(true);
     setApiError(null);
 
-    Promise.all([
-      DashboardService.getResumen(),
-      BitacoraService.getAccesos()
-    ])
-      .then(([dashboardData, accesosData]) => {
-        setKpis({
-          totalPadron: dashboardData.totalPadron,
-          asistencias: dashboardData.asistencias,
-          porcentajeAsistencia: dashboardData.porcentajeAsistencia,
-          retardos: dashboardData.retardos,
-          porcentajeRetardos: dashboardData.porcentajeRetardos,
-          inasistencias: dashboardData.inasistencias,
-          porcentajeInasistencias: dashboardData.porcentajeInasistencias,
+    const fetchData = (isInitial = false) => {
+      Promise.all([
+        DashboardService.getResumen(),
+        BitacoraService.getAccesos()
+      ])
+        .then(([dashboardData, accesosData]) => {
+          setKpis({
+            totalPadron: dashboardData.totalPadron,
+            asistencias: dashboardData.asistencias,
+            porcentajeAsistencia: dashboardData.porcentajeAsistencia,
+            retardos: dashboardData.retardos,
+            porcentajeRetardos: dashboardData.porcentajeRetardos,
+            inasistencias: dashboardData.inasistencias,
+            porcentajeInasistencias: dashboardData.porcentajeInasistencias,
+          });
+          setHourlyFlow(dashboardData.flujoHorario || []);
+
+          if (Array.isArray(accesosData) && accesosData.length > 0) {
+            const primerAcceso = accesosData[0];
+            
+            // Si es un nuevo acceso detectado en vivo (polling)
+            if (!isInitial && ultimoIdRef.current !== null && primerAcceso.id > ultimoIdRef.current) {
+              const isOntime = primerAcceso.estado === 'a_tiempo';
+              const isRetardo = primerAcceso.estado === 'retardo';
+              const soundType = isOntime ? 'success' : isRetardo ? 'warning' : 'error';
+              playFeedbackSound(soundType);
+
+              const toastType = isOntime ? 'success' : isRetardo ? 'info' : 'error';
+              const title = isOntime 
+                ? '✓ Acceso Autorizado (A Tiempo)' 
+                : isRetardo 
+                ? '⏱ Acceso Registrado (Retardo)' 
+                : '⛔ Acceso Denegado (No Autorizado)';
+
+              showToast?.(
+                title,
+                `${primerAcceso.nombre} • ${primerAcceso.uid || primerAcceso.uidRfid} [${primerAcceso.puerta || 'Torniquete 01'}]`,
+                toastType
+              );
+            }
+            
+            ultimoIdRef.current = primerAcceso.id;
+          }
+          
+          // Mapeamos los accesos recientes para coincidir con la estructura de la tabla
+          const recent = (accesosData || []).slice(0, 5).map((acc) => ({
+            id: acc.id,
+            name: acc.nombre,
+            matricula: acc.matricula,
+            uid: acc.uid || acc.uidRfid,
+            time: acc.hora,
+            status: acc.estado,
+          }));
+          setRecentScans(recent);
+        })
+        .catch((err) => {
+          if (isInitial) setApiError(err.message || 'Error al cargar el dashboard');
+        })
+        .finally(() => {
+          if (isInitial) setIsLoading(false);
         });
-        setHourlyFlow(dashboardData.flujoHorario || []);
-        
-        // Mapeamos los accesos recientes para coincidir con la estructura de la tabla
-        const recent = accesosData.slice(0, 5).map((acc) => ({
-          id: acc.id,
-          name: acc.nombre,
-          matricula: acc.matricula,
-          uid: acc.uid || acc.uidRfid,
-          time: acc.hora,
-          status: acc.estado,
-        }));
-        setRecentScans(recent);
-      })
-      .catch((err) => setApiError(err.message || 'Error al cargar el dashboard'))
-      .finally(() => setIsLoading(false));
+    };
+
+    fetchData(true);
+    const intervalId = setInterval(() => fetchData(false), 3000); // Refresco en vivo cada 3 segundos
+    return () => clearInterval(intervalId);
   }, []);
 
   const targetPercentage = appConfig.dashboardSchedule?.targetAttendancePercentage || 85;
@@ -127,25 +166,52 @@ export default function DashboardView() {
   const renderChartsAndHardware = () => {
     if (!showHourlyChart && !showHardwareCard) return null;
 
-    const chartConfig = appConfig.layout?.dashboard?.chart || {};
+    const chartConfig = { ...(appConfig.layout?.dashboard?.chart || {}), type: chartType };
     const showPeakBadge = chartConfig.showPeakBadge !== false;
-    const maxScans = Math.max(...hourlyFlow.map((i) => i.count), 1);
-    const peakItem = hourlyFlow.find((i) => i.count === maxScans) || hourlyFlow[0];
+    const counts = (hourlyFlow || []).map((i) => i.count || 0);
+    const maxScans = counts.length > 0 ? Math.max(...counts) : 0;
+    const peakItem = hourlyFlow.find((i) => i.count === maxScans && maxScans > 0);
     
    return (
       <div key="charts" className={isStacked ? 'flex flex-col gap-6' : 'grid grid-cols-1 lg:grid-cols-3 gap-6'}>
         {showHourlyChart && (
           <div className={`${isStacked || !showHardwareCard ? 'w-full' : 'lg:col-span-2'} theme-card border ${cardRadius} p-6 ${cardShadow}`}>
-            <div className="flex items-center justify-between mb-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
               <div>
                 <h2 className="text-base font-semibold text-slate-900">Flujo de Accesos por Hora</h2>
                 <p className="text-xs text-slate-500">Lecturas de tarjetas RFID registradas en torniquetes</p>
               </div>
-              {showPeakBadge && (
-                <span className="text-xs font-mono theme-accent-light px-2.5 py-1 rounded border font-semibold shadow-2xs">
-                  Pico: {peakItem?.count} scans ({peakItem?.hour})
-                </span>
-              )}
+              <div className="flex items-center gap-2">
+                <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200 text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setChartType('gradient-bars')}
+                    className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${
+                      chartType === 'gradient-bars'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-500 hover:text-slate-900'
+                    }`}
+                  >
+                    📊 Flujo Horario
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setChartType('donut')}
+                    className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${
+                      chartType === 'donut'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-500 hover:text-slate-900'
+                    }`}
+                  >
+                    🍩 Resumen %
+                  </button>
+                </div>
+                {showPeakBadge && peakItem && (
+                  <span className="text-xs font-mono theme-accent-light px-2.5 py-1 rounded border font-semibold shadow-2xs">
+                    Pico: {peakItem.count} scans ({peakItem.hour})
+                  </span>
+                )}
+              </div>
             </div>
             <AttendanceChart
               chartConfig={chartConfig}

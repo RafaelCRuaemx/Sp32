@@ -27,14 +27,54 @@ export default function BitacoraView({ showToast }) {
     end: getTodayString()
   });
 
-  // Carga inicial de accesos desde la API (mock o Django)
+  const ultimoIdRef = useRef(null);
+
+  // Carga inicial y sondeo periódico de accesos desde la API
   useEffect(() => {
+    const fetchLogs = (isInitial = false) => {
+      BitacoraService.getAccesos({ start_date: dateRange.start, end_date: dateRange.end })
+        .then((data) => {
+          const list = Array.isArray(data) ? data : [];
+          setLogs(list);
+
+          if (list.length > 0) {
+            const primerAcceso = list[0];
+            if (!isInitial && ultimoIdRef.current !== null && primerAcceso.id > ultimoIdRef.current) {
+              const isOntime = primerAcceso.estado === 'a_tiempo';
+              const isRetardo = primerAcceso.estado === 'retardo';
+              const soundType = isOntime ? 'success' : isRetardo ? 'warning' : 'error';
+              playFeedbackSound(soundType);
+
+              const toastType = isOntime ? 'success' : isRetardo ? 'info' : 'error';
+              const title = isOntime 
+                ? '✓ Acceso Autorizado (A Tiempo)' 
+                : isRetardo 
+                ? '⏱ Acceso Registrado (Retardo)' 
+                : '⛔ Acceso Denegado (No Autorizado)';
+
+              showToast?.(
+                title,
+                `${primerAcceso.nombre} • ${primerAcceso.uid || primerAcceso.uidRfid} [${primerAcceso.puerta || 'Torniquete 01'}]`,
+                toastType
+              );
+            }
+            ultimoIdRef.current = primerAcceso.id;
+          }
+        })
+        .catch((err) => {
+          if (isInitial) setApiError(err.message || 'Error al cargar accesos');
+        })
+        .finally(() => {
+          if (isInitial) setIsLoading(false);
+        });
+    };
+
     setIsLoading(true);
     setApiError(null);
-    BitacoraService.getAccesos({ start_date: dateRange.start, end_date: dateRange.end })
-      .then((data) => setLogs(Array.isArray(data) ? data : []))
-      .catch((err) => setApiError(err.message || 'Error al cargar accesos'))
-      .finally(() => setIsLoading(false));
+    fetchLogs(true);
+
+    const intervalId = setInterval(() => fetchLogs(false), 3000); // Refresco en vivo cada 3 segundos
+    return () => clearInterval(intervalId);
   }, [dateRange.start, dateRange.end]);
 
   // Datos filtrados por estado para DataTable
@@ -43,42 +83,28 @@ export default function BitacoraView({ showToast }) {
 
   const simularRef = useRef(null);
 
-  const simularEscaneo = async () => {
-    const nombresDemo = [
-      { nombre: 'Gabriela Ortiz Luna', matricula: '202303102', uid: '1C:44:EE:88', estado: 'a_tiempo' },
-      { nombre: 'Hector Miguel Vazquez', matricula: '202303115', uid: '6F:90:3A:42', estado: 'retardo' },
-      { nombre: 'UID Desconocido', matricula: 'N/A', uid: '00:A1:B2:C3', estado: 'denegado' },
+  const simularEscaneo = async (customUid = null) => {
+    const demos = [
+      { uid: '8B:59:D6:75' }, // Rafael Martínez García (Registrado)
+      { uid: 'A9:37:82:E6' }, // Tarjeta Desconocida (Denegada)
     ];
-    const randomItem = nombresDemo[Math.floor(Math.random() * nombresDemo.length)];
+    const uidAEnviar = typeof customUid === 'string' ? customUid : demos[Math.floor(Math.random() * demos.length)].uid;
     const puntos = appConfig.hardware.accessPoints || ['Torniquete 01'];
-    const randomPunto = puntos[Math.floor(Math.random() * puntos.length)];
+    const randomPunto = puntos[0];
 
-    const nuevoLog = {
-      id: Date.now(),
-      nombre: randomItem.nombre,
-      matricula: randomItem.matricula,
-      uid: randomItem.uid,
-      hora: new Date().toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-      puerta: randomPunto,
-      estado: randomItem.estado,
-    };
-
-    setLogs((prev) => [nuevoLog, ...prev]);
-
-    // Reproducir alerta sonora según configuración en appConfig.sounds
-    const soundType = nuevoLog.estado === 'a_tiempo' ? 'success' : nuevoLog.estado === 'retardo' ? 'warning' : 'error';
-    playFeedbackSound(soundType);
-
-    // Intento de envío a Django API si está en línea
     try {
-      await BitacoraService.simularLectura({ uid: nuevoLog.uid, puerta: nuevoLog.puerta }).catch(() => {});
+      const res = await BitacoraService.simularLectura({ uid: uidAEnviar, puerta: randomPunto });
+      if (res && res.id) {
+        setLogs((prev) => [res, ...prev.filter(l => l.id !== res.id)]);
+        const soundType = res.estado === 'a_tiempo' ? 'success' : res.estado === 'retardo' ? 'warning' : 'error';
+        playFeedbackSound(soundType);
+        if (showToast) {
+          const type = res.estado === 'a_tiempo' ? 'success' : res.estado === 'retardo' ? 'info' : 'error';
+          showToast('Simulación Enviada al ESP32', `${res.nombre} • ${res.uid} [${res.estado?.toUpperCase()}]`, type);
+        }
+      }
     } catch {
-      // Ignorar fallo si el backend aún no corre
-    }
-
-    if (showToast) {
-      const type = nuevoLog.estado === 'a_tiempo' ? 'success' : nuevoLog.estado === 'retardo' ? 'info' : 'error';
-      showToast('Acceso Registrado (ESP32)', `${nuevoLog.nombre} • ${nuevoLog.uid} [${nuevoLog.estado.toUpperCase()}]`, type);
+      if (showToast) showToast('Aviso', 'Lectura simulada (Backend offline)', 'info');
     }
   };
 

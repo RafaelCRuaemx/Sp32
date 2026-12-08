@@ -183,8 +183,8 @@ export const UsuariosRfidService = {
    * Consulta el último UID detectado por la antena del ESP32.
    * Respuesta: { uid: '3D:88:5A:F2', timestamp: '2026-09-21T07:30:00Z' }
    */
-  getUltimoUidLeido: async () => {
-    return request('/esp32/ultimo-uid-leido/');
+  getUltimoUidLeido: async (clear = false) => {
+    return request(`/esp32/ultimo-uid-leido/${clear ? '?clear=1' : ''}`);
   },
 };
 

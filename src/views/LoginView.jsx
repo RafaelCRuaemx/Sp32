@@ -254,6 +254,15 @@ export default function LoginView({ onLoginSuccess }) {
             </div>
           </div>
         )}
+
+        <div className="mt-4 pt-3 border-t border-slate-100 text-center">
+          <a
+            href="/simulador"
+            className="text-[11px] text-slate-400 hover:text-indigo-600 font-mono transition-colors"
+          >
+            ⚡ Acceso a Control Remoto RFID (/simulador)
+          </a>
+        </div>
       </div>
 
       {/* Modal para enrolar QR */}
